@@ -43,3 +43,7 @@ MAX_CHUNKS = 5_000
 
 DEFAULT_CHUNK_SIZE = 400
 DEFAULT_CHUNK_OVERLAP = 50
+
+#: Bump when the chunking algorithm or its parameters change, so KB cache
+#: fingerprints built with the old behaviour are treated as stale.
+CHUNKER_VERSION = "1"

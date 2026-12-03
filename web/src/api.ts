@@ -31,14 +31,28 @@ export interface ChatResponse {
   result: ChatResult;
 }
 
+export interface ApiErrorOptions {
+  code?: string;
+  rules?: string[];
+}
+
 export class ApiError extends Error {
   readonly status: number;
+  readonly code?: string;
+  readonly rules: string[];
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, options?: ApiErrorOptions) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = options?.code;
+    this.rules = options?.rules ?? [];
   }
+}
+
+export interface UploadResult {
+  filename: string;
+  redactedCount: number;
 }
 
 const SESSION_KEY = "nl2sql.session_id";
@@ -210,7 +224,7 @@ export const UPLOAD_ACCEPT = [
 ].join(",");
 
 // Returns the original upload name; the UI owns the display text.
-export async function uploadDocument(file: File): Promise<string | null> {
+export async function uploadDocument(file: File): Promise<UploadResult | null> {
   const form = new FormData();
   form.append("file", file);
   const response = await fetch("/api/v1/documents", {
@@ -219,8 +233,29 @@ export async function uploadDocument(file: File): Promise<string | null> {
   });
   const body = await readBody(response);
   if (!response.ok) {
-    throw new ApiError(body.detail ?? "", response.status);
+    const payload = body.json as
+      | { code?: unknown; rules?: unknown }
+      | null;
+    throw new ApiError(body.detail ?? "", response.status, {
+      code: payload && typeof payload.code === "string" ? payload.code : undefined,
+      rules:
+        payload && Array.isArray(payload.rules)
+          ? payload.rules.filter(
+              (rule): rule is string => typeof rule === "string",
+            )
+          : [],
+    });
   }
-  const payload = body.json as { filename?: unknown } | null;
-  return payload && typeof payload.filename === "string" ? payload.filename : null;
+  if (!body.json || typeof body.json !== "object") {
+    return null;
+  }
+  const payload = body.json as { filename?: unknown; redacted_count?: unknown };
+  if (typeof payload.filename !== "string") {
+    return null;
+  }
+  return {
+    filename: payload.filename,
+    redactedCount:
+      typeof payload.redacted_count === "number" ? payload.redacted_count : 0,
+  };
 }

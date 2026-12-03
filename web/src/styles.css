@@ -130,14 +130,42 @@ textarea {
 }
 
 .upload-status {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 40;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  width: min(920px, 100%);
-  margin: 4px auto 0;
-  padding: 0 20px;
-  font-size: 13px;
+  align-items: flex-start;
+  gap: 10px;
+  width: min(560px, calc(100vw - 40px));
+  margin: 0;
+  padding: 14px 16px;
+  color: var(--ink);
+  font-size: 14px;
+  background: var(--surface);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  transform: translate(-50%, -50%);
+}
+
+.upload-status-text {
+  flex: 1;
+}
+
+.upload-status-close {
+  flex: none;
+  padding: 0 2px;
   color: var(--ink-soft);
+  font-size: 18px;
+  line-height: 1;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.upload-status-close:hover {
+  color: var(--ink);
 }
 
 .status-dot {
@@ -150,6 +178,14 @@ textarea {
 
 .upload-status[data-tone="ok"] .status-dot {
   background: var(--sage);
+}
+
+.upload-status[data-tone="warn"] .status-dot {
+  background: var(--ochre);
+}
+
+.upload-status[data-tone="warn"] {
+  color: var(--ochre);
 }
 
 .upload-status[data-tone="error"] .status-dot {

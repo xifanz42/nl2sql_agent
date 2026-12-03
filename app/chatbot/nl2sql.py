@@ -16,10 +16,17 @@ from app.chatbot.session import (
     build_session_store,
     normalize_session_id,
 )
+from app.core.corpus import _iter_document_files
 from app.core.database import DataBase
+from app.core.document_formats import CHUNKER_VERSION
 from app.core.document_processor import DocumentParseError, DocumentProcessor
 from app.core.generation import parse_generation
-from app.core.knowledge_base import DocumentSaveError, KnowledgeBase
+from app.core.kb_fingerprint import build_fingerprint
+from app.core.knowledge_base import (
+    DocumentIngestResult,
+    DocumentSaveError,
+    KnowledgeBase,
+)
 
 # from transformers import AutoTokenizer, AutoModel, pipeline # local call llm
 from app.core.llm import (
@@ -29,6 +36,7 @@ from app.core.llm import (
     set_request_usage,
 )  # api call llm
 from app.core.schema_profile import profile_database, render_profile
+from app.core.secret_guard import SecretDetected
 from app.eval.pricing import usage_cost_cny
 from app.models.chat import ChatResult, ChatSession, Turn
 
@@ -46,7 +54,6 @@ MAX_ANALYSIS_CHARS = 20_000
 
 _YES_RE = re.compile(r"^\s*(yes|true|y)\b", re.IGNORECASE)
 
-
 def _is_yes(text: str | None) -> bool:
     """Parse a helper's yes/no reply without substring false positives."""
     return bool(_YES_RE.match(text or ""))
@@ -58,6 +65,7 @@ class NL2SQLChatbot:
         documents_dir: str | None = None,
         embedding_dim: int = 384,
         session_store: SessionStore | None = None,
+        kb_cache_dir: str | None = None,
     ):
         """
         Initialize the NL2SQL Chatbot with document processing and database capabilities
@@ -66,8 +74,11 @@ class NL2SQLChatbot:
             documents_dir: Directory containing knowledge documents
             embedding_dim: Dimension of embedding vectors
             session_store: Per-conversation store; Redis by default, SQLite fallback
+            kb_cache_dir: Directory for the knowledge-base cache; defaults to
+                ``PROJECT_ROOT/kb_cache``
         """
         documents_dir = documents_dir or str(PROJECT_ROOT / "data")
+        self.documents_dir = documents_dir
         # # Initialize the LLM
         # self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         # self.model = AutoModel.from_pretrained(model_name)
@@ -84,18 +95,22 @@ class NL2SQLChatbot:
 
         # Document processing
         self.doc_processor = DocumentProcessor(embedding_dim=embedding_dim)
-        self.knowledge_base = KnowledgeBase(embedding_dim=embedding_dim)
+        self.knowledge_base = KnowledgeBase(
+            cache_dir=kb_cache_dir, embedding_dim=embedding_dim
+        )
 
-        # Try to load cached knowledge base
+        # Try to load cached knowledge base. A fingerprint mismatch is treated
+        # exactly like a missing cache, so a stale corpus is never served.
+        fingerprint = self._corpus_fingerprint(documents_dir)
         start_time = time.time()
-        load_result = self.knowledge_base.load()
+        load_result = self.knowledge_base.load(expected_fingerprint=fingerprint)
         print("knowledge_base load_result: ", load_result)
 
         if "No cache" in load_result:
             # Process documents if no cache
             self._process_documents(documents_dir)
-            # Save knowledge base for future use
-            self.knowledge_base.save()
+            # Save knowledge base and its fingerprint for future use
+            self.knowledge_base.save(fingerprint=fingerprint)
         else:
             print(f"Loaded knowledge base in {time.time() - start_time:.2f}s")
 
@@ -105,22 +120,50 @@ class NL2SQLChatbot:
         # Query optimization
         self.common_terms = Counter()
 
+    def _corpus_fingerprint(self, documents_dir: str) -> dict:
+        """Fingerprint the accepted corpus plus the embedding/chunker config."""
+        return build_fingerprint(
+            _iter_document_files(documents_dir),
+            root=documents_dir,
+            embedding_model=self.doc_processor.model_name,
+            embedding_dim=self.doc_processor.embedding_dim,
+            chunker_version=CHUNKER_VERSION,
+        )
+
     def _process_documents(self, documents_dir):
-        """Process all documents in the specified directory"""
-        if not os.path.exists(documents_dir):
+        """Process every supported document in the corpus, recursively."""
+        if not os.path.isdir(documents_dir):
             print(f"Documents directory not found: {documents_dir}")
             return
 
-        for filename in os.listdir(documents_dir):
-            file_path = os.path.join(documents_dir, filename)
-            if os.path.isfile(file_path):
-                print(f"Processing {filename}...")
-                try:
-                    result = self.knowledge_base.add_document(file_path, self.doc_processor)
-                except DocumentParseError as exc:
-                    logger.warning("Skipping %s: %s", filename, exc)
-                    continue
-                print(result)
+        skipped = Counter()
+        file_paths = _iter_document_files(documents_dir, skipped=skipped)
+        if skipped:
+            summary = ", ".join(
+                f"{count} {reason}" for reason, count in sorted(skipped.items())
+            )
+            logger.info("Skipped %s files while scanning %s", summary, documents_dir)
+        if not file_paths:
+            logger.info("No ingestible documents found in %s", documents_dir)
+            return
+
+        for file_path in file_paths:
+            display_name = os.path.relpath(file_path, documents_dir)
+            print(f"Processing {display_name}...")
+            try:
+                result = self.knowledge_base.add_document(file_path, self.doc_processor)
+            except DocumentParseError as exc:
+                logger.warning("Skipping %s: %s", display_name, exc)
+                continue
+            except SecretDetected as exc:
+                # Path and rule names only: the matched value is never logged.
+                logger.warning(
+                    "Skipping %s: sensitive data detected (%s)",
+                    display_name,
+                    ", ".join(exc.rules),
+                )
+                continue
+            print(result)
 
     def _update_query_statistics(self, query):
         """Update statistics about common query terms for optimization"""
@@ -616,7 +659,7 @@ class NL2SQLChatbot:
 
     def add_document(
         self, file_path: str, source_name: str | None = None
-    ) -> str:
+    ) -> DocumentIngestResult:
         """
         Add a new document to the knowledge base
 
@@ -633,7 +676,11 @@ class NL2SQLChatbot:
             file_path, self.doc_processor, source_name=source_name
         )
 
-        save_result = self.knowledge_base.save()
+        # Recompute the corpus fingerprint so the cache that now includes this
+        # document is still accepted on the next load (uploads land in the
+        # corpus directory before processing).
+        fingerprint = self._corpus_fingerprint(self.documents_dir)
+        save_result = self.knowledge_base.save(fingerprint=fingerprint)
         if save_result.startswith("Error"):
             raise DocumentSaveError(save_result)
         return result

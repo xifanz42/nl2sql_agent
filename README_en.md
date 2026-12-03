@@ -69,7 +69,7 @@ pytest
 ruff check .
 ```
 
-CI runs the same `ruff` + `pytest` on Python 3.12; frontend builds currently run locally only.
+CI runs `ruff` + `pytest` on Python 3.12 and builds the frontend on Node 20; `web/dist` is kept as an artifact for 7 days.
 
 ## Architecture
 
@@ -163,7 +163,8 @@ kb_cache      generated FAISS / chunk cache (not published)
 | Long-term memory | 🗓️ Planned | Cross-session memory |
 | Intent gate / multi-turn evaluation | 🗓️ Planned | Clarification convergence and multi-turn metrics |
 | Runtime audit / table allowlist | 🗓️ Planned | Audit logging and least privilege |
-| Docker / Node CI job | 🗓️ Planned | Self-hosting and frontend CI |
+| Frontend CI | ✅ Done | Node 20 build + `web/dist` artifact |
+| Docker / Compose | 🗓️ Planned | Self-hosting |
 
 *Last updated: 2026-11-20.*
 

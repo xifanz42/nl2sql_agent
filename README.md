@@ -69,7 +69,7 @@ pytest
 ruff check .
 ```
 
-CI 在 Python 3.12 上运行同样的 `ruff` + `pytest`；前端构建目前只在本地执行。
+CI 在 Python 3.12 上运行 `ruff` + `pytest`，并在 Node 20 上构建前端；`web/dist` 作为 artifact 保留 7 天。
 
 ## 架构
 
@@ -163,7 +163,8 @@ kb_cache      生成的 FAISS / chunk 缓存（不随仓库发布）
 | 长期记忆 | 🗓️ Planned | 跨会话记忆 |
 | Intent gate / 多轮评测 | 🗓️ Planned | 澄清收敛与多轮指标 |
 | 运行时审计 / 表 allowlist | 🗓️ Planned | 审计日志与最小权限 |
-| Docker / Node CI job | 🗓️ Planned | 自托管与前端 CI |
+| 前端 CI | ✅ Done | Node 20 build + `web/dist` artifact |
+| Docker / Compose | 🗓️ Planned | 自托管部署 |
 
 *Last updated: 2026-11-20.*
 

@@ -32,6 +32,7 @@ from app.api.uploads import (
 )
 from app.config import settings
 from app.core.document_processor import DocumentParseError
+from app.core.secret_guard import SecretDetected
 from app.models.chat import ChatResult
 
 logger = logging.getLogger(__name__)
@@ -242,6 +243,23 @@ def create_app(*, chatbot=None, documents_dir=None) -> FastAPI:
             return JSONResponse(
                 status_code=400, content={"detail": "document could not be parsed"}
             )
+        except SecretDetected as exc:
+            # Log the path and rule names only; never the matched value. The
+            # client gets a fixed generic detail that cannot echo the secret.
+            logger.warning(
+                "rejected document with sensitive data: %s (%s)",
+                stored_path,
+                ", ".join(exc.rules),
+            )
+            _remove_stored_file(stored_path)
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "detail": "document contains sensitive data",
+                    "code": "secret_detected",
+                    "rules": list(exc.rules),
+                },
+            )
         except Exception:
             logger.exception("failed to process uploaded document")
             _remove_stored_file(stored_path)
@@ -249,7 +267,11 @@ def create_app(*, chatbot=None, documents_dir=None) -> FastAPI:
                 status_code=500, content={"detail": "failed to process document"}
             )
 
-        return DocumentUploadResponse(filename=filename, message=message)
+        return DocumentUploadResponse(
+            filename=filename,
+            message=message,
+            redacted_count=getattr(message, "redacted_count", 0),
+        )
 
     dist = PROJECT_ROOT / "web" / "dist"
     if dist.is_dir():

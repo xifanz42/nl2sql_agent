@@ -28,9 +28,32 @@ import { MESSAGES, detectLang, localeOf, storeLang } from "./i18n";
 import SessionDrawer from "./components/SessionDrawer";
 import Turn from "./components/Turn";
 
+type UploadTone = "idle" | "pending" | "ok" | "warn" | "error";
+type UploadKind = "idle" | "pending" | "uploaded" | "redacted" | "error";
+
 interface UploadState {
-  tone: "idle" | "pending" | "ok" | "error";
-  text: string;
+  tone: UploadTone;
+  kind: UploadKind;
+  filename?: string;
+  count?: number;
+  error?: unknown;
+}
+
+const IDLE_UPLOAD: UploadState = { tone: "idle", kind: "idle" };
+
+function formatUploadStatus(upload: UploadState, t: Messages): string {
+  switch (upload.kind) {
+    case "pending":
+      return t.uploadPending(upload.filename ?? "");
+    case "uploaded":
+      return t.uploaded(upload.filename ?? "");
+    case "redacted":
+      return t.uploadedRedacted(upload.filename ?? "", upload.count ?? 0);
+    case "error":
+      return uploadErrorMessage(upload.error, t);
+    default:
+      return "";
+  }
 }
 
 interface UsageTotals {
@@ -59,6 +82,9 @@ function uploadErrorMessage(error: unknown, t: Messages): string {
     return t.uploadTooLarge;
   }
   if (error.status === 400) {
+    if (error.code === "secret_detected") {
+      return t.uploadSecretDetected;
+    }
     return t.uploadInvalid;
   }
   if (error.status === 403) {
@@ -94,7 +120,7 @@ export default function App() {
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
   const [input, setInput] = useState("");
   const [pending, setPending] = useState(false);
-  const [upload, setUpload] = useState<UploadState>({ tone: "idle", text: "" });
+  const [upload, setUpload] = useState<UploadState>(IDLE_UPLOAD);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const [showUsage, setShowUsage] = useState(false);
@@ -103,6 +129,7 @@ export default function App() {
   // its stored value so reading history does not reorder the drawer.
   const lastActivityAt = useRef(Date.now());
   const t = MESSAGES[lang];
+  const uploadStatus = formatUploadStatus(upload, t);
 
   useEffect(() => {
     document.documentElement.lang = localeOf(lang);
@@ -251,12 +278,22 @@ export default function App() {
     if (!file) {
       return;
     }
-    setUpload({ tone: "pending", text: t.uploadPending(file.name) });
+    setUpload({ tone: "pending", kind: "pending", filename: file.name });
     try {
-      const filename = await uploadDocument(file);
-      setUpload({ tone: "ok", text: t.uploaded(filename ?? file.name) });
+      const result = await uploadDocument(file);
+      const filename = result?.filename ?? file.name;
+      if (result && result.redactedCount > 0) {
+        setUpload({
+          tone: "warn",
+          kind: "redacted",
+          filename,
+          count: result.redactedCount,
+        });
+      } else {
+        setUpload({ tone: "ok", kind: "uploaded", filename });
+      }
     } catch (error) {
-      setUpload({ tone: "error", text: uploadErrorMessage(error, t) });
+      setUpload({ tone: "error", kind: "error", error });
     }
   };
 
@@ -268,7 +305,7 @@ export default function App() {
     setSessionId(id);
     setExchanges([]);
     setInput("");
-    setUpload({ tone: "idle", text: "" });
+    setUpload(IDLE_UPLOAD);
     setSessionsOpen(false);
   };
 
@@ -290,7 +327,7 @@ export default function App() {
       setSessionId(newSessionId());
       setExchanges([]);
       setInput("");
-      setUpload({ tone: "idle", text: "" });
+      setUpload(IDLE_UPLOAD);
       setSessionsOpen(false);
       lastActivityAt.current = Date.now();
     }
@@ -367,10 +404,23 @@ export default function App() {
         </div>
       </header>
 
-      {upload.text ? (
-        <div className="upload-status" data-tone={upload.tone} role="status">
+      {uploadStatus ? (
+        <div
+          className="upload-status"
+          data-tone={upload.tone}
+          role="status"
+          aria-live="polite"
+        >
           <span className="status-dot" aria-hidden="true" />
-          {upload.text}
+          <span className="upload-status-text">{uploadStatus}</span>
+          <button
+            type="button"
+            className="upload-status-close"
+            onClick={() => setUpload(IDLE_UPLOAD)}
+            aria-label={t.close}
+          >
+            ×
+          </button>
         </div>
       ) : null}
 
