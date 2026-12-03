@@ -85,6 +85,7 @@ def test_valid_upload_saves_and_returns_original_name(tmp_path):
     body = response.json()
     assert body["filename"] == "notes.md"
     assert body["message"].startswith("Added ")
+    assert body["redacted_count"] == 0
 
     stored = list(tmp_path.iterdir())
     assert len(stored) == 1
@@ -250,6 +251,7 @@ def test_document_text_starting_with_error_prefix_still_uploads(
 
     assert response.status_code == 200
     assert response.json()["message"].startswith("Added ")
+    assert response.json()["redacted_count"] == 0
     assert len(list(uploads.iterdir())) == 1
 
 

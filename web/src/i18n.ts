@@ -21,6 +21,8 @@ export interface Messages {
   uploadInvalid: string;
   uploadForbidden: string;
   uploaded: (name: string) => string;
+  uploadedRedacted: (name: string, count: number) => string;
+  uploadSecretDetected: string;
   dataCard: string;
   rowUnit: (count: number) => string;
   copy: string;
@@ -65,6 +67,10 @@ const zh: Messages = {
   uploadInvalid: "不支持的文件类型或文件名无效。",
   uploadForbidden: "跨站请求被拒绝，请从本站页面重试。",
   uploaded: (name) => `已添加 ${name}`,
+  uploadedRedacted: (name, count) =>
+    `已添加 ${name}；已脱敏 ${count} 处敏感信息。原始文件仍保留在服务器受限目录。`,
+  uploadSecretDetected:
+    "检测到文档中含有疑似密钥/密码，已拒绝上传。请删除敏感信息、清除批注/元数据后重新上传。",
   dataCard: "点击查看具体数据",
   rowUnit: (count) => `${count} 行`,
   copy: "复制",
@@ -112,6 +118,10 @@ const en: Messages = {
   uploadInvalid: "Unsupported file type or invalid filename.",
   uploadForbidden: "Cross-site request rejected. Retry from this page.",
   uploaded: (name) => `Added ${name}`,
+  uploadedRedacted: (name, count) =>
+    `Added ${name}; redacted ${count} sensitive item${count === 1 ? "" : "s"}. The original file remains in the server's restricted directory.`,
+  uploadSecretDetected:
+    "The document appears to contain a key or password, so the upload was rejected. Remove the sensitive data and clear comments/metadata, then upload again.",
   dataCard: "View the data",
   rowUnit: (count) => `${count} ${count === 1 ? "row" : "rows"}`,
   copy: "Copy",

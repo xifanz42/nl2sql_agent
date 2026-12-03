@@ -53,3 +53,4 @@ class DocumentUploadResponse(BaseModel):
 
     filename: str
     message: str
+    redacted_count: int = 0
