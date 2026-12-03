@@ -71,6 +71,7 @@ class DocumentProcessor:
         # transitively load torch.
         from sentence_transformers import SentenceTransformer
 
+        self.model_name = embedding_model
         self.embedding_model = SentenceTransformer(embedding_model)
         self.embedding_dim = embedding_dim
 

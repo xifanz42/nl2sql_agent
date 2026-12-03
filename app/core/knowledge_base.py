@@ -1,3 +1,4 @@
+import json
 import os
 import pickle
 import threading
@@ -7,10 +8,34 @@ import faiss
 import numpy as np
 
 from app import PROJECT_ROOT
+from app.core.kb_fingerprint import fingerprint_matches
+from app.core.secret_guard import (
+    BINARY_DOCUMENT_EXTENSIONS,
+    SecretDetected,
+    redact_text,
+    scan_raw_file_for_secrets,
+    scan_text_for_secrets,
+)
 
 
 class DocumentSaveError(RuntimeError):
     """Raised when the knowledge base could not be persisted to disk."""
+
+
+class DocumentIngestResult(str):
+    """Human-readable result message that also carries structured metadata.
+
+    Subclassing ``str`` keeps every existing caller working -- CLI and corpus
+    logs print it, and tests assert on the message text -- while the API can
+    read ``redacted_count`` without parsing the message.
+    """
+
+    redacted_count: int
+
+    def __new__(cls, message: str, redacted_count: int = 0):
+        instance = super().__new__(cls, message)
+        instance.redacted_count = redacted_count
+        return instance
 
 
 class KnowledgeBase:
@@ -49,17 +74,47 @@ class KnowledgeBase:
         source_name = source_name or os.path.basename(file_path)
         text = doc_processor.process_document(file_path, source_name=source_name)
 
+        # Fail closed before any chunk/embedding work.
+        file_type = os.path.splitext(source_name)[1]
+        extension = file_type.lower()
+        text_rules = scan_text_for_secrets(text)
+        raw_rules = scan_raw_file_for_secrets(file_path)
+
+        if extension in BINARY_DOCUMENT_EXTENSIONS:
+            # Container text cannot be rewritten in place: any hit rejects.
+            secret_rules = sorted(set(text_rules) | set(raw_rules))
+            if secret_rules:
+                raise SecretDetected(secret_rules)
+            redacted_count = 0
+        else:
+            # A raw-only hit cannot be redacted safely (it is not in the text
+            # we would chunk), so reject rather than silently drop it.
+            raw_only = [rule for rule in raw_rules if rule not in text_rules]
+            if raw_only:
+                raise SecretDetected(raw_only)
+            redacted_count = 0
+            if text_rules:
+                redaction = redact_text(text)
+                text = redaction.text
+                redacted_count = redaction.count
+
         # Create chunks with metadata outside the lock.
         chunks = doc_processor.create_chunks(text)
-        file_type = os.path.splitext(source_name)[1]
         metadata = [
             {"source": source_name, "index": i, "type": file_type}
             for i in range(len(chunks))
         ]
+        redacted_suffix = (
+            f" (redacted {redacted_count} secrets)" if redacted_count else ""
+        )
 
         process_time = time.time() - start_time
         if not chunks:
-            return f"Added 0 chunks from {source_name} in {process_time:.2f}s"
+            return DocumentIngestResult(
+                f"Added 0 chunks from {source_name} in "
+                f"{process_time:.2f}s{redacted_suffix}",
+                redacted_count,
+            )
 
         embeddings = doc_processor.create_embeddings(chunks)
         print(f"Embeddings shape: {embeddings.shape}")  # Debugging
@@ -82,7 +137,11 @@ class KnowledgeBase:
             self.recent_queries.clear()
 
         process_time = time.time() - start_time
-        return f"Added {len(chunks)} chunks from {source_name} in {process_time:.2f}s"
+        return DocumentIngestResult(
+            f"Added {len(chunks)} chunks from {source_name} in "
+            f"{process_time:.2f}s{redacted_suffix}",
+            redacted_count,
+        )
 
     def retrieve_relevant(self, query, doc_processor, top_k=3):
         """Retrieve most relevant chunks for a query"""
@@ -232,8 +291,25 @@ class KnowledgeBase:
 
             return results
 
-    def save(self):
-        """Save knowledge base to disk"""
+    def _write_fingerprint_meta(self, fingerprint):
+        """Atomically write ``meta.json`` beside the cache artifacts."""
+        meta_path = os.path.join(self.cache_dir, "meta.json")
+        tmp_path = f"{meta_path}.tmp-{os.getpid()}-{threading.get_ident()}"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as handle:
+                json.dump(fingerprint, handle, sort_keys=True)
+            os.replace(tmp_path, meta_path)
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+    def save(self, fingerprint: dict | None = None):
+        """Save knowledge base to disk.
+
+        When ``fingerprint`` is provided, ``meta.json`` is written atomically so
+        a later :meth:`load` can reject a stale cache. Without it the legacy
+        files-only cache is written unchanged.
+        """
         with self._lock:
             try:
                 # Ensure cache directory exists
@@ -252,6 +328,9 @@ class KnowledgeBase:
                 # Save FAISS index
                 faiss.write_index(self.index, index_path)
 
+                if fingerprint is not None:
+                    self._write_fingerprint_meta(fingerprint)
+
                 print(f"Saved {len(self.chunks)} chunks to cache")
                 return f"Saved {len(self.chunks)} chunks successfully"
 
@@ -259,8 +338,14 @@ class KnowledgeBase:
                 print(f"Error saving knowledge base: {e}")
                 return f"Error saving knowledge base: {e}"
 
-    def load(self):
-        """Load knowledge base from disk"""
+    def load(self, expected_fingerprint: dict | None = None):
+        """Load knowledge base from disk.
+
+        With ``expected_fingerprint=None`` this preserves the legacy behaviour
+        (any existing cache files are loaded). When a fingerprint is expected,
+        a cache with missing or mismatched ``meta.json`` is treated as missing:
+        chunks and the index are never loaded in that case.
+        """
         with self._lock:
             try:
                 # Full paths for files
@@ -270,6 +355,20 @@ class KnowledgeBase:
                 # Check if cache files exist
                 if not (os.path.exists(data_path) and os.path.exists(index_path)):
                     return "No cache found"
+
+                if expected_fingerprint is not None:
+                    meta_path = os.path.join(self.cache_dir, "meta.json")
+                    if not os.path.exists(meta_path):
+                        return "No cache found (missing fingerprint)"
+                    try:
+                        with open(meta_path, encoding="utf-8") as handle:
+                            stored_fingerprint = json.load(handle)
+                    except (OSError, json.JSONDecodeError):
+                        return "No cache found (unreadable fingerprint)"
+                    if not fingerprint_matches(
+                        stored_fingerprint, expected_fingerprint
+                    ):
+                        return "No cache found (stale fingerprint)"
 
                 # Load metadata
                 with open(data_path, "rb") as f:

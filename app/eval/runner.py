@@ -39,14 +39,20 @@ def load_cases(path: Path, limit: int | None = None) -> list[EvalCase]:
     return cases[:limit] if limit else cases
 
 
-def _load_chatbot():
+def _load_chatbot(documents_dir: str | None = None, kb_cache_dir: str | None = None):
     from app.chatbot.nl2sql import NL2SQLChatbot  # heavy deps, imported lazily
 
-    return NL2SQLChatbot()
+    return NL2SQLChatbot(documents_dir=documents_dir, kb_cache_dir=kb_cache_dir)
 
 
 def build_system(
-    name: str, *, db: ReadOnlyDataBase, model: str | None, provider: Provider
+    name: str,
+    *,
+    db: ReadOnlyDataBase,
+    model: str | None,
+    provider: Provider,
+    documents_dir: str | None = None,
+    kb_cache_dir: str | None = None,
 ) -> System:
     if name == "oracle":
         return GoldenOracleSystem()
@@ -57,7 +63,7 @@ def build_system(
         # comparing against `harness`. Deliberately NOT ``_prepare_prompt``: that
         # would also run the agent's follow-up detector, importing agent
         # architecture into the baseline.
-        chatbot = _load_chatbot()
+        chatbot = _load_chatbot(documents_dir=documents_dir, kb_cache_dir=kb_cache_dir)
         if name == "direct+rag":
             prompt_builder = lambda q: chatbot.render_prompt(  # noqa: E731
                 knowledge=chatbot.retrieve_knowledge(q)
@@ -73,7 +79,7 @@ def build_system(
             name=name,
         )
     if name == "harness":
-        chatbot = _load_chatbot()
+        chatbot = _load_chatbot(documents_dir=documents_dir, kb_cache_dir=kb_cache_dir)
         # The agent builds its own engine from .env; swap it so a provider switch
         # covers the harness too -- it is the only system that reads the model
         # from settings instead of from this function's arguments.
@@ -188,7 +194,7 @@ def _append_ledger(
     ledger.append_run(record)
 
 
-def main(argv: list[str] | None = None) -> int:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run the NL2SQL eval harness.")
     parser.add_argument("--system", choices=SYSTEMS, default="direct")
     parser.add_argument(
@@ -206,6 +212,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dataset", type=Path, default=None)
     parser.add_argument("--limit", type=int, default=None, help="score only the first N cases")
     parser.add_argument("--expected-cache", type=Path, default=None)
+    parser.add_argument(
+        "--documents-dir",
+        type=Path,
+        default=None,
+        help="RAG corpus directory (default: PROJECT_ROOT/data)",
+    )
+    parser.add_argument(
+        "--kb-cache-dir",
+        type=Path,
+        default=None,
+        help="knowledge-base cache directory (default: PROJECT_ROOT/kb_cache)",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
     args = parser.parse_args(argv)
 
     paths = EvalPaths.default()
@@ -221,7 +244,16 @@ def main(argv: list[str] | None = None) -> int:
         args.expected_cache or paths.expected_cache, dataset_hash=identity.hash
     )
     provider = build_provider(args.provider, args.model, thinking=args.thinking)
-    system = build_system(args.system, db=db, model=args.model, provider=provider)
+    documents_dir = str(args.documents_dir) if args.documents_dir else None
+    kb_cache_dir = str(args.kb_cache_dir) if args.kb_cache_dir else None
+    system = build_system(
+        args.system,
+        db=db,
+        model=args.model,
+        provider=provider,
+        documents_dir=documents_dir,
+        kb_cache_dir=kb_cache_dir,
+    )
     effective_model = args.model or provider.coder_model
     decoding = {
         "temperature": EVAL_TEMPERATURE,
